@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Starpad (web spike)</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#6750A4">
+  <link rel="icon" href="icon-192.png">
+  <style>html, body { margin: 0; height: 100%; overflow: hidden; touch-action: none; }</style>
+  <script>
+    // Engine calls go to a worker; a worker that crashed (a wasm trap) is replaced.
+    let worker = null, nextId = 0; const waiting = new Map();
+    function startWorker() {
+      worker = new Worker('engine-worker.js');
+      worker.onmessage = (m) => { const cb = waiting.get(m.data.id); waiting.delete(m.data.id); if (cb) cb(m.data.out); };
+      worker.onerror = () => { for (const cb of waiting.values()) cb('{"ok":false,"error":"engine crashed"}'); waiting.clear(); startWorker(); };
+    }
+    startWorker();
+    window.sbEngine = (fn, input, cb) => { const id = nextId++; waiting.set(id, cb); worker.postMessage({ id, fn, input }); };
+    window.sbNow = () => performance.now();
+    // offline: sw.js (written at publish with the exact file list) caches the whole app
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+  </script>
+  <script src="starpad.js" defer></script>
+</head>
+<body></body>
+</html>
