@@ -1,19 +1,24 @@
-// The Rust engine (starbattle.wasm) in a worker, so a long hint search never blocks the page.
-// Messages: {id, fn, input} -> {id, out}. JSON strings in and out, as the phone's C interface.
-let x = null;
+// The Rust engine (starbattle.wasm) in a worker, so a long search never blocks the page.
+// Messages: {id, fn, input} -> {id, progress} notes, then {id, out}. JSON strings in and out,
+// as the phone's C interface (engine/include/starbattle.h).
+let x = null, current = null;
+const dec = new TextDecoder(), enc = new TextEncoder();
+function cstr(p) { const mem = new Uint8Array(x.memory.buffer); let e = p; while (mem[e]) e++; return dec.decode(mem.slice(p, e)); }
 const ready = WebAssembly.instantiateStreaming(fetch('starbattle.wasm'), {
-  env: { sb_now_ms: () => performance.timeOrigin + performance.now() },
+  env: {
+    sb_now_ms: () => performance.timeOrigin + performance.now(),
+    sb_progress: (p) => { if (current != null) postMessage({ id: current, progress: cstr(p) }); },
+  },
 }).then(({ instance }) => { x = instance.exports; });
-const enc = new TextEncoder(), dec = new TextDecoder();
+// the calls that take a progress callback have web versions that report through sb_progress
+const withProgress = { sb_next_step: 'sb_next_step_web', sb_walkthrough: 'sb_walkthrough_web' };
 function call(fn, input) {
   const bytes = enc.encode(input + '\0');
   const p = x.sb_alloc(bytes.length);
   new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
-  const r = (fn === 'sb_next_step' || fn === 'sb_walkthrough') ? x[fn](p, 0, 0) : x[fn](p);
+  const r = x[withProgress[fn] || fn](p);
   x.sb_dealloc(p, bytes.length);
-  const mem = new Uint8Array(x.memory.buffer);
-  let e = r; while (mem[e]) e++;
-  const s = dec.decode(mem.slice(r, e));
+  const s = cstr(r);
   x.sb_free(r);
   return s;
 }
@@ -21,6 +26,7 @@ onmessage = async (m) => {
   await ready;
   const { id, fn, input } = m.data;
   let out;
-  try { out = call(fn, input); } catch (err) { out = JSON.stringify({ ok: false, error: 'engine stopped: ' + err }); }
-  postMessage({ id, out });
+  current = id;
+  try { out = call(fn, input); } catch (err) { out = JSON.stringify({ ok: false, error: 'engine stopped: ' + err }); throw err; }
+  finally { current = null; if (out !== undefined) postMessage({ id, out }); }
 };
