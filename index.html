@@ -24,7 +24,11 @@
       g.worker.onmessage = (m) => {
         const w = g.waiting.get(m.data.id); if (!w) return;
         if ('progress' in m.data) { w.progress(m.data.progress); return; }
-        g.waiting.delete(m.data.id); w.cb(m.data.out);
+        g.waiting.delete(m.data.id);
+        // a dead worker is replaced before the answer goes out, so a call made from the
+        // callback reaches the new worker
+        if (m.data.dead) fail(g, 'engine stopped');
+        w.cb(m.data.out);
       };
       g.worker.onerror = (e) => { e.preventDefault(); fail(g, 'engine stopped'); };
     }
@@ -57,21 +61,25 @@
       r.onerror = () => resolve();
     });
     window.sbStoreReady = (cb) => { dbReady.then(() => cb()); };
+    // done(ok, result) runs once: error and abort both fire on a failed transaction. A name
+    // is listed only once its write has committed (audit 2026-11-29).
     function tx(mode, f, done) {
-      const t = db.transaction('files', mode); const s = t.objectStore('files');
-      const r = f(s);
-      t.oncomplete = () => done(r && r.result);
-      t.onerror = t.onabort = () => done(null);
+      let called = false; const once = (ok, v) => { if (!called) { called = true; done(ok, v); } };
+      if (!db) { console.error('storage unavailable'); once(false, null); return; }
+      let t;
+      try { t = db.transaction('files', mode); } catch (e) { console.error('storage:', e); once(false, null); return; }
+      const r = f(t.objectStore('files'));
+      t.oncomplete = () => once(true, r && r.result);
+      t.onerror = t.onabort = () => { console.error('storage:', t.error); once(false, null); };
     }
-    window.sbStoreGet = (k, cb) => { if (!names.has(k)) { cb(null); return; } tx('readonly', s => s.get(k), v => cb(v == null ? null : v)); };
-    window.sbStorePut = (k, v, cb) => { names.add(k); tx('readwrite', s => s.put(v, k), () => cb()); };
-    window.sbStoreAppend = (k, v, cb) => {
-      names.add(k);
-      const t = db.transaction('files', 'readwrite'); const s = t.objectStore('files');
-      const g = s.get(k); g.onsuccess = () => s.put((g.result || '') + v, k);
-      t.oncomplete = () => cb(); t.onerror = t.onabort = () => cb();
-    };
-    window.sbStoreDel = (k, cb) => { names.delete(k); tx('readwrite', s => s.delete(k), () => cb()); };
+    // reads always ask IndexedDB: another tab may have written the file
+    window.sbStoreGet = (k, cb) => tx('readonly', s => s.get(k), (ok, v) => { if (ok && v != null) names.add(k); cb(v == null ? null : v); });
+    window.sbStorePut = (k, v, cb) => tx('readwrite', s => s.put(v, k), (ok) => { if (ok) names.add(k); cb(); });
+    window.sbStoreAppend = (k, v, cb) => tx('readwrite', s => { const g = s.get(k); g.onsuccess = () => s.put((g.result || '') + v, k); return null; }, (ok) => { if (ok) names.add(k); cb(); });
+    window.sbStoreDel = (k, cb) => tx('readwrite', s => s.delete(k), (ok) => { if (ok) names.delete(k); cb(); });
+    // another tab's new files: re-read the names whenever this tab comes back
+    function refreshNames() { if (db) tx('readonly', s => s.getAllKeys(), (ok, ks) => { if (ok && ks) { names.clear(); for (const n of ks) names.add(n); } }); }
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshNames(); });
     window.sbStoreKeys = () => [...names].join('\n');
     window.sbStoreHas = (k) => names.has(k);
     // ask the browser not to clear the saved games under storage pressure
@@ -82,8 +90,11 @@
     let backCb = null;
     window.sbOnBack = (cb) => { backCb = cb; history.pushState({ sb: 1 }, ''); };
     addEventListener('popstate', () => {
-      if (backCb && backCb()) history.pushState({ sb: 1 }, '');
-      else history.back();
+      if (backCb && backCb()) { history.pushState({ sb: 1 }, ''); return; }
+      history.back();
+      // nothing before this page (a fresh tab, the installed app): back() did nothing, so put
+      // the entry back or the next in-app Back would leave (audit 2026-11-29)
+      setTimeout(() => { if (!history.state || !history.state.sb) history.pushState({ sb: 1 }, ''); }, 300);
     });
 
     window.sbDownload = (name, text) => {
@@ -102,12 +113,18 @@
     window.sbReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     // ---- Offline: sw.js (written at publish with the exact file list) caches the whole app.
-    // A new version takes over at once; the page reloads once so it runs the new files.
+    // A new version takes over at once; the page reloads once to run the new files, but only
+    // while hidden (after the app's saves on hide), never in the middle of a game (audit 2026-11-29).
     if ('serviceWorker' in navigator) {
       const had = !!navigator.serviceWorker.controller;
       navigator.serviceWorker.register('sw.js');
-      let reloaded = false;
-      navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded) { reloaded = true; location.reload(); } });
+      let pending = false, reloaded = false;
+      const reloadWhenHidden = () => {
+        if (!pending || reloaded || document.visibilityState !== 'hidden') return;
+        setTimeout(() => { if (!reloaded && document.visibilityState === 'hidden') { reloaded = true; location.reload(); } }, 2000);
+      };
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { pending = true; reloadWhenHidden(); } });
+      document.addEventListener('visibilitychange', reloadWhenHidden);
     }
   </script>
   <script src="starpad.js" defer></script>

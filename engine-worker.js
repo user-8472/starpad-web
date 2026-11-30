@@ -22,11 +22,13 @@ function call(fn, input) {
   x.sb_free(r);
   return s;
 }
+// A trap leaves the wasm instance unusable (a held lock, half-updated globals), and a throw
+// from an async handler never reaches the page's worker.onerror: say "dead" so the page
+// replaces this worker (audit 2026-11-29). A failed load answers instead of hanging.
 onmessage = async (m) => {
-  await ready;
   const { id, fn, input } = m.data;
-  let out;
+  try { await ready; } catch (err) { postMessage({ id, out: JSON.stringify({ ok: false, error: 'engine not loaded: ' + err }), dead: true }); return; }
   current = id;
-  try { out = call(fn, input); } catch (err) { out = JSON.stringify({ ok: false, error: 'engine stopped: ' + err }); throw err; }
-  finally { current = null; if (out !== undefined) postMessage({ id, out }); }
+  try { const out = call(fn, input); current = null; postMessage({ id, out }); }
+  catch (err) { current = null; postMessage({ id, out: JSON.stringify({ ok: false, error: 'engine stopped: ' + err }), dead: true }); }
 };
