@@ -43,6 +43,17 @@
       g.waiting.set(id, { cb, progress });
       g.worker.postMessage({ id, fn, input });
     };
+    // Picture reading (Import): the picture's PNG goes to the worker as bytes. The page keeps
+    // the last picture, so re-reads (another size, other corners) send b64 = '' to reuse it.
+    let lastPicture = null;
+    window.sbEngineReadImage = (name, b64, corners, n, stars, cb) => {
+      if (b64) lastPicture = sbBytes(b64);
+      if (!lastPicture) { cb(JSON.stringify({ ok: false, error: 'no picture' })); return; }
+      const g = group(name), id = nextId++;
+      g.waiting.set(id, { cb, progress: () => {} });
+      const c = corners ? corners.split(',').map(Number) : null;
+      g.worker.postMessage({ id, fn: 'read_image', bytes: lastPicture, corners: c, n, stars });
+    };
     window.sbEngineCancel = (name) => { const g = groups[name]; if (g && g.waiting.size) fail(g, 'cancelled'); };
     window.sbNow = () => performance.now();
 
@@ -60,7 +71,8 @@
       };
       r.onerror = () => resolve();
     });
-    window.sbStoreReady = (cb) => { dbReady.then(() => cb()); };
+    // the app starts once the saved games' names and any shared picture (below) are in
+    window.sbStoreReady = (cb) => { Promise.all([dbReady, shareReady]).then(() => cb()); };
     // done(ok, result) runs once: error and abort both fire on a failed transaction. A name
     // is listed only once its write has committed (audit 2026-11-29).
     function tx(mode, f, done) {
@@ -136,9 +148,53 @@
       };
       i.click();
     };
+    // A photo from the phone's camera (capture opens the camera app; desktops show a file picker).
+    window.sbPickCamera = (cb) => {
+      const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.setAttribute('capture', 'environment');
+      i.onchange = () => { const f = i.files[0]; if (!f) return; f.arrayBuffer().then(buf => cb(b64Of(new Uint8Array(buf)), null), e => cb(null, String(e))); };
+      i.click();
+    };
+    window.sbCoarsePointer = () => matchMedia('(pointer: coarse)').matches;
+    const b64Of = (u) => { let s = ''; for (let k = 0; k < u.length; k += 0x8000) s += String.fromCharCode.apply(null, u.subarray(k, k + 0x8000)); return btoa(s); };
+    // A picture for Import: decoded by the browser (EXIF turns applied), scaled down like the
+    // phone (core ImportFlow.scaleFor: longest side <= 2000 px, <= 4 million pixels), laid on
+    // white, and handed back as PNG. That PNG is the one raster everything reads: the engine,
+    // the Kotlin reader and the corner editor.
+    window.sbDecodePicture = (b64, cb) => {
+      (async () => {
+        const full = await createImageBitmap(new Blob([sbBytes(b64)]));
+        const w0 = full.width, h0 = full.height;
+        const f = (w0 > 0 && h0 > 0) ? Math.min(1, 2000 / Math.max(w0, h0), Math.sqrt(4e6 / (w0 * h0))) : 1;
+        const w = Math.max(1, Math.floor(w0 * f)), h = Math.max(1, Math.floor(h0 * f));
+        const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(full, 0, 0, w, h);
+        full.close();
+        const blob = canvas.convertToBlob ? await canvas.convertToBlob({ type: 'image/png' })
+          : await new Promise((ok, no) => canvas.toBlob(b => b ? ok(b) : no(new Error('PNG encoding failed')), 'image/png'));
+        return b64Of(new Uint8Array(await blob.arrayBuffer()));
+      })().then(png => cb(png, null), e => cb(null, String(e && e.message || e)));
+    };
     window.sbOnVisible = (cb) => document.addEventListener('visibilitychange', () => cb(document.visibilityState === 'visible'));
     window.sbOpenUrl = (url) => { try { return !!window.open(url, '_blank', 'noopener'); } catch (e) { return false; } };
     window.sbReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // ---- Share target: "Share -> Starpad" in the installed app posts the picture to
+    // ./share-target; sw.js keeps it in the "starpad-share" cache and opens ./?share=1. The
+    // page takes it once (Main.kt opens Import with it) and drops the query.
+    let sharedB64 = null;
+    const shareReady = (async () => {
+      if (!new URLSearchParams(location.search).has('share')) return;
+      history.replaceState(history.state, '', location.pathname);
+      try {
+        const c = await caches.open('starpad-share');
+        const r = await c.match('./shared-file');
+        if (r) { sharedB64 = b64Of(new Uint8Array(await r.arrayBuffer())); await c.delete('./shared-file'); }
+      } catch (e) { console.error('share:', e); }
+    })();
+    window.sbTakeShared = () => { const s = sharedB64; sharedB64 = null; return s; };
 
     // ---- Offline: sw.js (written at publish with the exact file list) caches the whole app.
     // A new version takes over at once; the page reloads once to run the new files, but only
