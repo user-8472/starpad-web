@@ -108,6 +108,34 @@
       i.onchange = () => { const f = i.files[0]; if (!f) return; f.text().then(t => cb(t, null), e => cb(null, String(e))); };
       i.click();
     };
+    // Binary files as base64 text (Kotlin/Wasm passes strings): replay GIFs out, GIFs in.
+    const sbBytes = (b64) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let k = 0; k < s.length; k++) u[k] = s.charCodeAt(k); return u; };
+    window.sbDownloadBytes = (name, b64, type) => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([sbBytes(b64)], { type }));
+      a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    };
+    window.sbCanShareFiles = () => {
+      try { return !!(navigator.canShare && navigator.canShare({ files: [new File([new Uint8Array(1)], 'a.gif', { type: 'image/gif' })] })); }
+      catch (e) { return false; }
+    };
+    window.sbShareFile = (name, b64, text, cb) => {
+      const f = new File([sbBytes(b64)], name, { type: 'image/gif' });
+      navigator.share({ files: [f], text }).then(() => cb(null), e => cb(String(e && e.name || e)));
+    };
+    window.sbPickBytes = (accept, cb) => {
+      const i = document.createElement('input'); i.type = 'file'; i.accept = accept;
+      i.onchange = () => {
+        const f = i.files[0]; if (!f) return;
+        f.arrayBuffer().then(buf => {
+          const u = new Uint8Array(buf); let s = '';
+          for (let k = 0; k < u.length; k += 0x8000) s += String.fromCharCode.apply(null, u.subarray(k, k + 0x8000));
+          cb(btoa(s), null);
+        }, e => cb(null, String(e)));
+      };
+      i.click();
+    };
     window.sbOnVisible = (cb) => document.addEventListener('visibilitychange', () => cb(document.visibilityState === 'visible'));
     window.sbOpenUrl = (url) => { try { return !!window.open(url, '_blank', 'noopener'); } catch (e) { return false; } };
     window.sbReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
