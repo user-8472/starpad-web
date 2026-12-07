@@ -201,7 +201,15 @@
     // while hidden (after the app's saves on hide), never in the middle of a game (audit 2026-11-29).
     if ('serviceWorker' in navigator) {
       const had = !!navigator.serviceWorker.controller;
-      navigator.serviceWorker.register('sw.js');
+      const reg = navigator.serviceWorker.register('sw.js');
+      // A page left open (or frozen) never looks for a new version by itself: check each time
+      // the app comes back to the front, at most once a minute (user, 2026-12-06).
+      let lastCheck = Date.now();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible' || Date.now() - lastCheck < 60000) return;
+        lastCheck = Date.now();
+        reg.then(r => r.update()).catch(() => {});
+      });
       let pending = false, reloaded = false;
       const reloadWhenHidden = () => {
         if (!pending || reloaded || document.visibilityState !== 'hidden') return;
