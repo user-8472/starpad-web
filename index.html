@@ -56,6 +56,8 @@
     };
     window.sbEngineCancel = (name) => { const g = groups[name]; if (g && g.waiting.size) fail(g, 'cancelled'); };
     window.sbNow = () => performance.now();
+    // right click on the board is the long press (cage menu, cell menu), not the browser's menu
+    document.addEventListener('contextmenu', (e) => e.preventDefault());
 
     // ---- Storage: IndexedDB "starpad", store "files" (name -> text), with the names kept in
     // memory so "does it exist" needs no wait. Ready before the app starts (sbStoreReady).
