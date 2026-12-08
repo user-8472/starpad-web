@@ -224,30 +224,37 @@
       };
       // A new version is ready: offer a Reload button (user, 2026-12-08). It waits for the
       // last save (the app saves marks within half a second of a change) before reloading.
+      // An always-present button (user, 2026-12-08): "Reload", or "Update" once a new version is
+      // ready. Either way it waits for the last save (the app saves marks within half a second
+      // of a change) before reloading. Wide windows: just right of the app's column; narrow: top centre.
+      let pill = null;
+      const reloadSafely = () => {
+        pill.disabled = true; pill.textContent = 'Saving…';
+        const t0 = Date.now();
+        const go = () => { if (writing > 0 && Date.now() - t0 < 4000) { setTimeout(go, 100); return; } reloaded = true; location.reload(); };
+        setTimeout(go, 700);
+      };
+      const showPill = () => {
+        const css = document.createElement('style');
+        css.textContent = '#sb-reload{position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:1000;border:0;border-radius:14px;' +
+          'padding:4px 12px;font:600 12px system-ui,sans-serif;cursor:pointer;background:rgba(98,91,113,.6);color:#FFFFFF;opacity:.8}' +
+          '#sb-reload.update{background:#D0BCFF;color:#21005D;opacity:1;box-shadow:0 2px 10px rgba(0,0,0,.35)}' +
+          '@media (min-width:900px){#sb-reload{left:calc(50% + 372px);transform:none;top:12px;font-size:13px;padding:6px 14px}}';
+        document.head.appendChild(css);
+        pill = document.createElement('button');
+        pill.id = 'sb-reload';
+        pill.textContent = 'Reload';
+        pill.title = 'Reload the app';
+        pill.onclick = reloadSafely;
+        // on <html>, not <body>: the app takes over the body when it starts
+        document.documentElement.appendChild(pill);
+      };
+      showPill();
       const offerReload = () => {
-        if (document.getElementById('sb-update')) return;
-        const bar = document.createElement('div');
-        bar.id = 'sb-update';
-        bar.setAttribute('role', 'status');
-        bar.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:1000;display:flex;align-items:center;gap:12px;' +
-          'padding:10px 10px 10px 16px;border-radius:24px;background:#2F2B3A;color:#F4EFFA;font:14px system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);max-width:calc(100% - 32px)';
-        const msg = document.createElement('span');
-        msg.textContent = 'A new version of Starpad is ready.';
-        const btn = document.createElement('button');
-        btn.textContent = 'Reload';
-        btn.style.cssText = 'border:0;border-radius:18px;padding:8px 16px;background:#D0BCFF;color:#21005D;font:600 14px system-ui,sans-serif;cursor:pointer';
-        btn.onclick = () => {
-          btn.disabled = true; btn.textContent = 'Saving…';
-          const t0 = Date.now();
-          const go = () => { if (writing > 0 && Date.now() - t0 < 4000) { setTimeout(go, 100); return; } reloaded = true; location.reload(); };
-          setTimeout(go, 700);
-        };
-        const close = document.createElement('button');
-        close.textContent = '×'; close.title = 'Later'; close.setAttribute('aria-label', 'Later');
-        close.style.cssText = 'border:0;background:none;color:inherit;font:20px system-ui;cursor:pointer;padding:0 6px';
-        close.onclick = () => bar.remove();
-        bar.append(msg, btn, close);
-        document.body.appendChild(bar);
+        if (!pill || pill.classList.contains('update')) return;
+        pill.classList.add('update');
+        pill.textContent = 'Update';
+        pill.title = 'A new version of Starpad is ready: tap to load it';
       };
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { pending = true; offerReload(); reloadWhenHidden(); } });
       document.addEventListener('visibilitychange', reloadWhenHidden);
