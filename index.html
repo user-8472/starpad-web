@@ -77,8 +77,11 @@
     window.sbStoreReady = (cb) => { Promise.all([dbReady, shareReady]).then(() => cb()); };
     // done(ok, result) runs once: error and abort both fire on a failed transaction. A name
     // is listed only once its write has committed (audit 2026-11-29).
+    let writing = 0;   // readwrite transactions in flight (Reload waits for them)
     function tx(mode, f, done) {
-      let called = false; const once = (ok, v) => { if (!called) { called = true; done(ok, v); } };
+      let called = false;
+      if (mode === 'readwrite') writing++;
+      const once = (ok, v) => { if (!called) { called = true; if (mode === 'readwrite') writing--; done(ok, v); } };
       if (!db) { console.error('storage unavailable'); once(false, null); return; }
       let t;
       try { t = db.transaction('files', mode); } catch (e) { console.error('storage:', e); once(false, null); return; }
@@ -207,17 +210,46 @@
       // A page left open (or frozen) never looks for a new version by itself: check each time
       // the app comes back to the front, at most once a minute (user, 2026-12-06).
       let lastCheck = Date.now();
+      const check = () => { lastCheck = Date.now(); reg.then(r => r.update()).catch(() => {}); };
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState !== 'visible' || Date.now() - lastCheck < 60000) return;
-        lastCheck = Date.now();
-        reg.then(r => r.update()).catch(() => {});
+        check();
       });
+      // and every 15 minutes while it is in front (user, 2026-12-08)
+      setInterval(() => { if (document.visibilityState === 'visible') check(); }, 15 * 60000);
       let pending = false, reloaded = false;
       const reloadWhenHidden = () => {
         if (!pending || reloaded || document.visibilityState !== 'hidden') return;
         setTimeout(() => { if (!reloaded && document.visibilityState === 'hidden') { reloaded = true; location.reload(); } }, 2000);
       };
-      navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { pending = true; reloadWhenHidden(); } });
+      // A new version is ready: offer a Reload button (user, 2026-12-08). It waits for the
+      // last save (the app saves marks within half a second of a change) before reloading.
+      const offerReload = () => {
+        if (document.getElementById('sb-update')) return;
+        const bar = document.createElement('div');
+        bar.id = 'sb-update';
+        bar.setAttribute('role', 'status');
+        bar.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:1000;display:flex;align-items:center;gap:12px;' +
+          'padding:10px 10px 10px 16px;border-radius:24px;background:#2F2B3A;color:#F4EFFA;font:14px system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);max-width:calc(100% - 32px)';
+        const msg = document.createElement('span');
+        msg.textContent = 'A new version of Starpad is ready.';
+        const btn = document.createElement('button');
+        btn.textContent = 'Reload';
+        btn.style.cssText = 'border:0;border-radius:18px;padding:8px 16px;background:#D0BCFF;color:#21005D;font:600 14px system-ui,sans-serif;cursor:pointer';
+        btn.onclick = () => {
+          btn.disabled = true; btn.textContent = 'Saving…';
+          const t0 = Date.now();
+          const go = () => { if (writing > 0 && Date.now() - t0 < 4000) { setTimeout(go, 100); return; } reloaded = true; location.reload(); };
+          setTimeout(go, 700);
+        };
+        const close = document.createElement('button');
+        close.textContent = '×'; close.title = 'Later'; close.setAttribute('aria-label', 'Later');
+        close.style.cssText = 'border:0;background:none;color:inherit;font:20px system-ui;cursor:pointer;padding:0 6px';
+        close.onclick = () => bar.remove();
+        bar.append(msg, btn, close);
+        document.body.appendChild(bar);
+      };
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { pending = true; offerReload(); reloadWhenHidden(); } });
       document.addEventListener('visibilitychange', reloadWhenHidden);
     }
   </script>
