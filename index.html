@@ -201,6 +201,13 @@
     })();
     window.sbTakeShared = () => { const s = sharedB64; sharedB64 = null; return s; };
 
+    // ---- Updates, for the app's ⋮ menus: sbOnUpdate(cb) runs cb once a new version is ready;
+    // sbReload() reloads after the last save. (The service worker code below fills these in.)
+    let updateReady = false; const updateCbs = [];
+    window.sbOnUpdate = (cb) => { if (updateReady) cb(); else updateCbs.push(cb); };
+    const markUpdateReady = () => { if (updateReady) return; updateReady = true; for (const cb of updateCbs.splice(0)) cb(); };
+    window.sbReload = () => location.reload();
+
     // ---- Offline: sw.js (written at publish with the exact file list) caches the whole app.
     // A new version takes over at once; the page reloads once to run the new files, but only
     // while hidden (after the app's saves on hide), never in the middle of a game (audit 2026-11-29).
@@ -229,7 +236,7 @@
       // of a change) before reloading. Wide windows: just right of the app's column; narrow: top centre.
       let pill = null;
       const reloadSafely = () => {
-        pill.disabled = true; pill.textContent = 'Saving…';
+        if (pill) { pill.disabled = true; pill.textContent = 'Saving…'; }
         const t0 = Date.now();
         const go = () => { if (writing > 0 && Date.now() - t0 < 4000) { setTimeout(go, 100); return; } reloaded = true; location.reload(); };
         setTimeout(go, 700);
@@ -250,7 +257,9 @@
         document.documentElement.appendChild(pill);
       };
       showPill();
+      window.sbReload = reloadSafely;
       const offerReload = () => {
+        markUpdateReady();
         if (!pill || pill.classList.contains('update')) return;
         pill.classList.add('update');
         pill.textContent = 'Update';
