@@ -229,42 +229,15 @@
         if (!pending || reloaded || document.visibilityState !== 'hidden') return;
         setTimeout(() => { if (!reloaded && document.visibilityState === 'hidden') { reloaded = true; location.reload(); } }, 2000);
       };
-      // A new version is ready: offer a Reload button (user, 2026-12-08). It waits for the
-      // last save (the app saves marks within half a second of a change) before reloading.
-      // An always-present button (user, 2026-12-08): "Reload", or "Update" once a new version is
-      // ready. Either way it waits for the last save (the app saves marks within half a second
-      // of a change) before reloading. Wide windows: just right of the app's column; narrow: top centre.
-      let pill = null;
+      // The ⋮ menus' Reload / Update item (user, 2026-12-08) reloads through this: it waits for
+      // the last save (the app saves marks within half a second of a change) first.
       const reloadSafely = () => {
-        if (pill) { pill.disabled = true; pill.textContent = 'Saving…'; }
         const t0 = Date.now();
         const go = () => { if (writing > 0 && Date.now() - t0 < 4000) { setTimeout(go, 100); return; } reloaded = true; location.reload(); };
         setTimeout(go, 700);
       };
-      const showPill = () => {
-        const css = document.createElement('style');
-        css.textContent = '#sb-reload{position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:1000;border:0;border-radius:14px;' +
-          'padding:4px 12px;font:600 12px system-ui,sans-serif;cursor:pointer;background:rgba(98,91,113,.6);color:#FFFFFF;opacity:.8}' +
-          '#sb-reload.update{background:#D0BCFF;color:#21005D;opacity:1;box-shadow:0 2px 10px rgba(0,0,0,.35)}' +
-          '@media (min-width:900px){#sb-reload{left:calc(50% + 372px);transform:none;top:12px;font-size:13px;padding:6px 14px}}';
-        document.head.appendChild(css);
-        pill = document.createElement('button');
-        pill.id = 'sb-reload';
-        pill.textContent = 'Reload';
-        pill.title = 'Reload the app';
-        pill.onclick = reloadSafely;
-        // on <html>, not <body>: the app takes over the body when it starts
-        document.documentElement.appendChild(pill);
-      };
-      showPill();
       window.sbReload = reloadSafely;
-      const offerReload = () => {
-        markUpdateReady();
-        if (!pill || pill.classList.contains('update')) return;
-        pill.classList.add('update');
-        pill.textContent = 'Update';
-        pill.title = 'A new version of Starpad is ready: tap to load it';
-      };
+      const offerReload = markUpdateReady;
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { pending = true; offerReload(); reloadWhenHidden(); } });
       document.addEventListener('visibilitychange', reloadWhenHidden);
     }
