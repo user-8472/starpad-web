@@ -254,6 +254,50 @@
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { pending = true; offerReload(); reloadWhenHidden(); } });
       document.addEventListener('visibilitychange', reloadWhenHidden);
     }
+
+    // ---- A lost drawing surface (Chris's S24, 2026-12-15): Android stops Chrome's GPU process
+    // while the app is in the background; the board's WebGL context is then lost, and a page
+    // that loads before the GPU process is back gets none: Chrome draws its broken-canvas face
+    // (a frowning box, top left) on a white page, until the app is closed and opened again.
+    // Reproduced by crashing the GPU process (DevTools Browser.crashGpuProcess) on the S24.
+    // Here: note each WebGL context the page asks for; once the board's is lost or never came,
+    // and the app is in front, wait until WebGL works again (a test canvas gets a context),
+    // then reload after the last save. At most three times in two minutes, so a device that
+    // can't keep a context doesn't reload in a loop.
+    {
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+        const ctx = getContext.call(this, type, ...rest);
+        if (/webgl/.test(type) && !this.sbGlProbe) { this.sbGlAsked = true; if (ctx) this.sbGl = ctx; }
+        return ctx;
+      };
+      const broken = () => {
+        for (const e of document.body ? document.body.querySelectorAll('*') : []) {
+          const c = e.shadowRoot && e.shadowRoot.querySelector('canvas');
+          if (c && c.sbGlAsked) return !c.sbGl || c.sbGl.isContextLost();
+        }
+        return false;
+      };
+      const glWorks = () => {
+        const c = document.createElement('canvas');
+        c.sbGlProbe = true;
+        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        if (!gl) return false;
+        const ext = gl.getExtension('WEBGL_lose_context');
+        if (ext) ext.loseContext();
+        return true;
+      };
+      let reloading = false;
+      setInterval(() => {
+        if (reloading || document.visibilityState !== 'visible' || !broken() || !glWorks()) return;
+        const now = Date.now();
+        const recent = JSON.parse(sessionStorage.getItem('sbGlReloads') || '[]').filter(t => now - t < 120000);
+        if (recent.length >= 3) return;
+        sessionStorage.setItem('sbGlReloads', JSON.stringify(recent.concat(now)));
+        reloading = true;
+        window.sbReload();
+      }, 1500);
+    }
   </script>
   <script src="starpad.js" defer></script>
 </head>
