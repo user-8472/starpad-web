@@ -106,10 +106,21 @@
 
     // ---- Back: one history entry above the page; the browser's Back (and Android's back
     // gesture in the installed app) lands on popstate, and the app's own Back handlers run.
+    // A handled Back returns to the same entry with history.forward() rather than pushing a
+    // new one: Chrome marks the entry under a pushState made without a tap as one its Back
+    // skips, so two Backs in a row (a tip, then the Techniques menu) left the app (Chris,
+    // 2026-12-14). Going forward adds no entry, so nothing is marked.
     let backCb = null;
-    window.sbOnBack = (cb) => { backCb = cb; history.pushState({ sb: 1 }, ''); };
-    addEventListener('popstate', () => {
-      if (backCb && backCb()) { history.pushState({ sb: 1 }, ''); return; }
+    window.sbOnBack = (cb) => { backCb = cb; if (!history.state || !history.state.sb) history.pushState({ sb: 1 }, ''); };
+    addEventListener('popstate', (ev) => {
+      // back on our entry: the forward() below arriving (or a forward from the browser)
+      if (ev.state && ev.state.sb) return;
+      if (backCb && backCb()) {
+        history.forward();
+        // no entry ahead (lost): add one
+        setTimeout(() => { if (!history.state || !history.state.sb) history.pushState({ sb: 1 }, ''); }, 300);
+        return;
+      }
       history.back();
       // nothing before this page (a fresh tab, the installed app): back() did nothing, so put
       // the entry back or the next in-app Back would leave (audit 2026-11-29)
