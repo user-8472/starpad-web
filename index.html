@@ -127,6 +127,27 @@
       setTimeout(() => { if (!history.state || !history.state.sb) history.pushState({ sb: 1 }, ''); }, 300);
     });
 
+    // Android's back button in the installed app, when the page has had no tap yet (it opened
+    // straight onto a saved puzzle): Chrome skips history entries pushed without a tap, so Back
+    // left the app (Chris, 2026-12-15). A CloseWatcher gets that Back whatever the history. It
+    // is kept only while a screen wants Back (sbBackWanted from WebBack), so Back on Home still
+    // leaves. Android only: on a computer a CloseWatcher would also take the Escape key.
+    {
+      const android = /Android/i.test(navigator.userAgent) && 'CloseWatcher' in window;
+      let wanted = false, watcher = null;
+      const sync = () => {
+        if (!android) return;
+        if (wanted && !watcher) {
+          try {
+            const w = new CloseWatcher();
+            w.onclose = () => { if (watcher === w) watcher = null; if (backCb) backCb(); setTimeout(sync, 0); };
+            watcher = w;
+          } catch (e) { watcher = null; }
+        } else if (!wanted && watcher) { const w = watcher; watcher = null; w.destroy(); }
+      };
+      window.sbBackWanted = (v) => { wanted = v; sync(); };
+    }
+
     window.sbDownload = (name, text) => {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
@@ -299,7 +320,70 @@
       }, 1500);
     }
   </script>
+  <style>
+    /* The loading screen (Chris, 2026-12-15: a white page or a stopped spinner gave no sign of
+       progress). The bar's stripe moves on the compositor, so it keeps moving while the app's
+       code compiles; the line under it counts the downloaded megabytes. */
+    #sbLoad { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; font: 16px system-ui, sans-serif; color: #1B1B21; background: #F8F7FB; z-index: 10; }
+    #sbLoad .bar { width: min(260px, 70vw); height: 6px; border-radius: 3px; background: #DDDBE6; overflow: hidden; position: relative; }
+    #sbLoad .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: #4F5BA8; transition: width .3s; }
+    #sbLoad .run { position: absolute; inset: 0; width: 30%; background: rgba(79, 91, 168, .45); animation: sbRun 1.2s linear infinite; }
+    #sbLoad .note { font-size: 13px; opacity: .7; min-height: 1.2em; }
+    @keyframes sbRun { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+    @media (prefers-color-scheme: dark) {
+      html, body { background: #131318; }
+      #sbLoad { color: #E4E1E9; background: #131318; }
+      #sbLoad .bar { background: #34343C; }
+      #sbLoad .fill { background: #B9C3FF; }
+      #sbLoad .run { background: rgba(185, 195, 255, .45); }
+    }
+  </style>
+  <script>
+    // Count the bytes of the app's .wasm files as they arrive (a copy of each response is read
+    // alongside the app's own read). The total comes from their Content-Length headers.
+    {
+      const got = new Map(), size = new Map();
+      const show = () => {
+        const el = document.getElementById('sbLoad');
+        if (!el) return;
+        let a = 0, b = 0;
+        for (const [u, n] of size) { b += n; a += got.get(u) || 0; }
+        const fill = el.querySelector('.fill'), note = el.querySelector('.note');
+        if (b > 0 && a < b) { fill.style.width = (100 * a / b).toFixed(1) + '%'; note.textContent = `Downloading: ${(a / 1e6).toFixed(1)} of ${(b / 1e6).toFixed(1)} MB`; }
+        else if (b > 0) { fill.style.width = '100%'; note.textContent = 'Starting…'; }
+      };
+      const fetch0 = window.fetch;
+      window.fetch = function (input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const p = fetch0.call(this, input, init);
+        if (!/\.wasm(\?|$)/.test(url) || !document.getElementById('sbLoad')) return p;
+        return p.then(r => {
+          const n = +r.headers.get('Content-Length') || 0;
+          if (r.ok && r.body && n > 0) {
+            size.set(url, n); got.set(url, 0); show();
+            const reader = r.clone().body.getReader();
+            const pump = () => reader.read().then(({ done, value }) => {
+              if (done) return;
+              got.set(url, got.get(url) + value.length); show(); return pump();
+            }).catch(() => {});
+            pump();
+          }
+          return r;
+        });
+      };
+      // the app has drawn once it adds its own element to the page: then the screen goes
+      new MutationObserver((ms, obs) => {
+        const el = document.getElementById('sbLoad');
+        if (!el) { obs.disconnect(); return; }
+        if ([...document.body.children].some(c => c !== el && c.tagName !== 'SCRIPT')) {
+          obs.disconnect();
+          requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => el.remove())));
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+  </script>
   <script src="starpad.js" defer></script>
 </head>
-<body></body>
+<body><div id="sbLoad"><div>Loading Starpad…</div><div class="bar"><div class="fill"></div><div class="run"></div></div><div class="note"></div></div></body>
 </html>
