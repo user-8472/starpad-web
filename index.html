@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
+  <title>Starpad</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#F8F7FB">
+  <link rel="icon" href="icon-192.png">
+  <style>html, body { margin: 0; height: 100%; overflow: hidden; touch-action: none; background: #F8F7FB; }</style>
+  <script>
+    // ---- Engine: one worker per group ("tip", "coach", "long"), so a long job never holds up
+    // a tip. Cancel replaces the group's worker (a busy wasm call can't read a message); its
+    // pending calls answer "cancelled". A crashed worker (a wasm trap) is replaced too.
+    const groups = {};
+    let nextId = 0;
+    function group(name) {
+      let g = groups[name];
+      if (!g) { g = groups[name] = { worker: null, waiting: new Map() }; start(g); }
+      return g;
+    }
+    function start(g) {
+      g.worker = new Worker('engine-worker.js');
+      g.worker.onmessage = (m) => {
+        const w = g.waiting.get(m.data.id); if (!w) return;
+        if ('progress' in m.data) { w.progress(m.data.progress); return; }
+        g.waiting.delete(m.data.id);
+        // a dead worker is replaced before the answer goes out, so a call made from the
+        // callback reaches the new worker
+        if (m.data.dead) fail(g, 'engine stopped');
+        w.cb(m.data.out);
+      };
+      g.worker.onerror = (e) => { e.preventDefault(); fail(g, 'engine stopped'); };
+    }
+    function fail(g, why) {
+      g.worker.terminate();
+      const ws = [...g.waiting.values()]; g.waiting.clear();
+      start(g);
+      for (const w of ws) w.cb(JSON.stringify({ ok: false, error: why, cancelled: why === 'cancelled' }));
+    }
+    window.sbEngineCall = (name, fn, input, progress, cb) => {
+      const g = group(name), id = nextId++;
+      g.waiting.set(id, { cb, progress });
+      g.worker.postMessage({ id, fn, input });
+    };
+    // Picture reading (Import): the picture's PNG goes to the worker as bytes. The page keeps
+    // the last picture, so re-reads (another size, other corners) send b64 = '' to reuse it.
+    let lastPicture = null;
+    window.sbEngineReadImage = (name, b64, corners, n, stars, cb) => {
+      if (b64) lastPicture = sbBytes(b64);
+      if (!lastPicture) { cb(JSON.stringify({ ok: false, error: 'no picture' })); return; }
+      const g = group(name), id = nextId++;
+      g.waiting.set(id, { cb, progress: () => {} });
+      const c = corners ? corners.split(',').map(Number) : null;
+      g.worker.postMessage({ id, fn: 'read_image', bytes: lastPicture, corners: c, n, stars });
+    };
+    window.sbEngineCancel = (name) => { const g = groups[name]; if (g && g.waiting.size) fail(g, 'cancelled'); };
+    window.sbNow = () => performance.now();
+    // right click on the board is the long press (cage menu, cell menu), not the browser's menu
+    document.addEventListener('contextmenu', (e) => e.preventDefault());
+    // F1 opens the app's Keyboard shortcuts page, not the browser's help (user, 2026-12-13)
+    document.addEventListener('keydown', (e) => { if (e.key === 'F1') e.preventDefault(); }, true);
+
+    // ---- Storage: IndexedDB "starpad", store "files" (name -> text), with the names kept in
+    // memory so "does it exist" needs no wait. Ready before the app starts (sbStoreReady).
+    let db = null; const names = new Set();
+    const dbReady = new Promise((resolve) => {
+      const r = indexedDB.open('starpad', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('files');
+      r.onsuccess = () => {
+        db = r.result;
+        const k = db.transaction('files').objectStore('files').getAllKeys();
+        k.onsuccess = () => { for (const n of k.result) names.add(n); resolve(); };
+        k.onerror = () => resolve();
+      };
+      r.onerror = () => resolve();
+    });
+    // the app starts once the saved games' names and any shared picture (below) are in
+    window.sbStoreReady = (cb) => { Promise.all([dbReady, shareReady]).then(() => cb()); };
+    // done(ok, result) runs once: error and abort both fire on a failed transaction. A name
+    // is listed only once its write has committed (audit 2026-11-29).
+    let writing = 0;   // readwrite transactions in flight (Reload waits for them)
+    function tx(mode, f, done) {
+      let called = false;
+      if (mode === 'readwrite') writing++;
+      const once = (ok, v) => { if (!called) { called = true; if (mode === 'readwrite') writing--; done(ok, v); } };
+      if (!db) { console.error('storage unavailable'); once(false, null); return; }
+      let t;
+      try { t = db.transaction('files', mode); } catch (e) { console.error('storage:', e); once(false, null); return; }
+      const r = f(t.objectStore('files'));
+      t.oncomplete = () => once(true, r && r.result);
+      t.onerror = t.onabort = () => { console.error('storage:', t.error); once(false, null); };
+    }
+    // reads always ask IndexedDB: another tab may have written the file
+    window.sbStoreGet = (k, cb) => tx('readonly', s => s.get(k), (ok, v) => { if (ok && v != null) names.add(k); cb(v == null ? null : v); });
+    window.sbStorePut = (k, v, cb) => tx('readwrite', s => s.put(v, k), (ok) => { if (ok) names.add(k); cb(); });
+    window.sbStoreAppend = (k, v, cb) => tx('readwrite', s => { const g = s.get(k); g.onsuccess = () => s.put((g.result || '') + v, k); return null; }, (ok) => { if (ok) names.add(k); cb(); });
+    window.sbStoreDel = (k, cb) => tx('readwrite', s => s.delete(k), (ok) => { if (ok) names.delete(k); cb(); });
+    // another tab's new files: re-read the names whenever this tab comes back
+    function refreshNames() { if (db) tx('readonly', s => s.getAllKeys(), (ok, ks) => { if (ok && ks) { names.clear(); for (const n of ks) names.add(n); } }); }
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshNames(); });
+    window.sbStoreKeys = () => [...names].join('\n');
+    window.sbStoreHas = (k) => names.has(k);
+    // ask the browser not to clear the saved games under storage pressure
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+
+    // ---- Back: one history entry above the page; the browser's Back (and Android's back
+    // gesture in the installed app) lands on popstate, and the app's own Back handlers run.
+    // A handled Back returns to the same entry with history.forward() rather than pushing a
+    // new one: Chrome marks the entry under a pushState made without a tap as one its Back
+    // skips, so two Backs in a row (a tip, then the Techniques menu) left the app (Chris,
+    // 2026-12-14). Going forward adds no entry, so nothing is marked.
+    let backCb = null;
+    window.sbOnBack = (cb) => { backCb = cb; if (!history.state || !history.state.sb) history.pushState({ sb: 1 }, ''); };
+    addEventListener('popstate', (ev) => {
+      // back on our entry: the forward() below arriving (or a forward from the browser)
+      if (ev.state && ev.state.sb) return;
+      if (backCb && backCb()) {
+        history.forward();
+        // no entry ahead (lost): add one
+        setTimeout(() => { if (!history.state || !history.state.sb) history.pushState({ sb: 1 }, ''); }, 300);
+        return;
+      }
+      history.back();
+      // nothing before this page (a fresh tab, the installed app): back() did nothing, so put
+      // the entry back or the next in-app Back would leave (audit 2026-11-29)
+      setTimeout(() => { if (!history.state || !history.state.sb) history.pushState({ sb: 1 }, ''); }, 300);
+    });
+
+    // Android's back button in the installed app, when the page has had no tap yet (it opened
+    // straight onto a saved puzzle): Chrome skips history entries pushed without a tap, so Back
+    // left the app (Chris, 2026-12-15). A CloseWatcher gets that Back whatever the history. It
+    // is kept only while a screen wants Back (sbBackWanted from WebBack), so Back on Home still
+    // leaves. Android only: on a computer a CloseWatcher would also take the Escape key.
+    {
+      const android = /Android/i.test(navigator.userAgent) && 'CloseWatcher' in window;
+      let wanted = false, watcher = null;
+      const sync = () => {
+        if (!android) return;
+        if (wanted && !watcher) {
+          try {
+            const w = new CloseWatcher();
+            w.onclose = () => { if (watcher === w) watcher = null; if (backCb) backCb(); setTimeout(sync, 0); };
+            watcher = w;
+          } catch (e) { watcher = null; }
+        } else if (!wanted && watcher) { const w = watcher; watcher = null; w.destroy(); }
+      };
+      window.sbBackWanted = (v) => { wanted = v; sync(); };
+    }
+
+    window.sbDownload = (name, text) => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    };
+    window.sbPickText = (cb) => {
+      const i = document.createElement('input'); i.type = 'file';
+      i.onchange = () => { const f = i.files[0]; if (!f) return; f.text().then(t => cb(t, null), e => cb(null, String(e))); };
+      i.click();
+    };
+    // Binary files as base64 text (Kotlin/Wasm passes strings): replay GIFs out, GIFs in.
+    const sbBytes = (b64) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let k = 0; k < s.length; k++) u[k] = s.charCodeAt(k); return u; };
+    window.sbDownloadBytes = (name, b64, type) => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([sbBytes(b64)], { type }));
+      a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    };
+    window.sbCanShareFiles = () => {
+      try { return !!(navigator.canShare && navigator.canShare({ files: [new File([new Uint8Array(1)], 'a.gif', { type: 'image/gif' })] })); }
+      catch (e) { return false; }
+    };
+    window.sbShareFile = (name, b64, text, cb) => {
+      const f = new File([sbBytes(b64)], name, { type: 'image/gif' });
+      navigator.share({ files: [f], text }).then(() => cb(null), e => cb(String(e && e.name || e)));
+    };
+    // a link: the share sheet where there is one, else copied ("copied"), else "failed"
+    window.sbShareLink = (text, url, cb) => {
+      const copy = () => navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text).then(() => cb('copied'), () => cb('failed')) : cb('failed');
+      if (navigator.share) navigator.share({ text: text.replace(url, '').trim(), url }).then(() => cb(null), e => (e && e.name === 'AbortError') ? cb(null) : copy());
+      else copy();
+    };
+    window.sbPickBytes = (accept, cb) => {
+      const i = document.createElement('input'); i.type = 'file'; i.accept = accept;
+      i.onchange = () => {
+        const f = i.files[0]; if (!f) return;
+        f.arrayBuffer().then(buf => {
+          const u = new Uint8Array(buf); let s = '';
+          for (let k = 0; k < u.length; k += 0x8000) s += String.fromCharCode.apply(null, u.subarray(k, k + 0x8000));
+          cb(btoa(s), null);
+        }, e => cb(null, String(e)));
+      };
+      i.click();
+    };
+    // A photo from the phone's camera (capture opens the camera app; desktops show a file picker).
+    window.sbPickCamera = (cb) => {
+      const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.setAttribute('capture', 'environment');
+      i.onchange = () => { const f = i.files[0]; if (!f) return; f.arrayBuffer().then(buf => cb(b64Of(new Uint8Array(buf)), null), e => cb(null, String(e))); };
+      i.click();
+    };
+    window.sbCoarsePointer = () => matchMedia('(pointer: coarse)').matches;
+    const b64Of = (u) => { let s = ''; for (let k = 0; k < u.length; k += 0x8000) s += String.fromCharCode.apply(null, u.subarray(k, k + 0x8000)); return btoa(s); };
+    // A picture for Import: decoded by the browser (EXIF turns applied), scaled down like the
+    // phone (core ImportFlow.scaleFor: longest side <= 2000 px, <= 4 million pixels), laid on
+    // white, and handed back as PNG. That PNG is the one raster everything reads: the engine,
+    // the Kotlin reader and the corner editor.
+    window.sbDecodePicture = (b64, cb) => {
+      (async () => {
+        const full = await createImageBitmap(new Blob([sbBytes(b64)]));
+        const w0 = full.width, h0 = full.height;
+        const f = (w0 > 0 && h0 > 0) ? Math.min(1, 2000 / Math.max(w0, h0), Math.sqrt(4e6 / (w0 * h0))) : 1;
+        const w = Math.max(1, Math.floor(w0 * f)), h = Math.max(1, Math.floor(h0 * f));
+        const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(full, 0, 0, w, h);
+        full.close();
+        const blob = canvas.convertToBlob ? await canvas.convertToBlob({ type: 'image/png' })
+          : await new Promise((ok, no) => canvas.toBlob(b => b ? ok(b) : no(new Error('PNG encoding failed')), 'image/png'));
+        return b64Of(new Uint8Array(await blob.arrayBuffer()));
+      })().then(png => cb(png, null), e => cb(null, String(e && e.message || e)));
+    };
+    window.sbOnVisible = (cb) => document.addEventListener('visibilitychange', () => cb(document.visibilityState === 'visible'));
+    window.sbOpenUrl = (url) => { try { return !!window.open(url, '_blank', 'noopener'); } catch (e) { return false; } };
+    window.sbReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // ---- Share target: "Share -> Starpad" in the installed app posts the picture to
+    // ./share-target; sw.js keeps it in the "starpad-share" cache and opens ./?share=1. The
+    // page takes it once (Main.kt opens Import with it) and drops the query.
+    let sharedB64 = null;
+    const shareReady = (async () => {
+      if (!new URLSearchParams(location.search).has('share')) return;
+      history.replaceState(history.state, '', location.pathname);
+      try {
+        const c = await caches.open('starpad-share');
+        const r = await c.match('./shared-file');
+        if (r) { sharedB64 = b64Of(new Uint8Array(await r.arrayBuffer())); await c.delete('./shared-file'); }
+      } catch (e) { console.error('share:', e); }
+    })();
+    window.sbTakeShared = () => { const s = sharedB64; sharedB64 = null; return s; };
+
+    // ---- Updates, for the app's ⋮ menus: sbOnUpdate(cb) runs cb once a new version is ready;
+    // sbReload() reloads after the last save. (The service worker code below fills these in.)
+    let updateReady = false; const updateCbs = [];
+    window.sbOnUpdate = (cb) => { if (updateReady) cb(); else updateCbs.push(cb); };
+    const markUpdateReady = () => { if (updateReady) return; updateReady = true; for (const cb of updateCbs.splice(0)) cb(); };
+    window.sbReload = () => location.reload();
+
+    // ---- Offline: sw.js (written at publish with the exact file list) caches the whole app.
+    // A new version takes over at once; the page reloads once to run the new files, but only
+    // while hidden (after the app's saves on hide), never in the middle of a game (audit 2026-11-29).
+    if ('serviceWorker' in navigator) {
+      const had = !!navigator.serviceWorker.controller;
+      const reg = navigator.serviceWorker.register('sw.js');
+      // A page left open (or frozen) never looks for a new version by itself: check each time
+      // the app comes back to the front, at most once a minute (user, 2026-12-06).
+      let lastCheck = Date.now();
+      const check = () => { lastCheck = Date.now(); reg.then(r => r.update()).catch(() => {}); };
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible' || Date.now() - lastCheck < 60000) return;
+        check();
+      });
+      // and every 15 minutes while it is in front (user, 2026-12-08)
+      setInterval(() => { if (document.visibilityState === 'visible') check(); }, 15 * 60000);
+      let pending = false, reloaded = false;
+      const reloadWhenHidden = () => {
+        if (!pending || reloaded || document.visibilityState !== 'hidden') return;
+        setTimeout(() => { if (!reloaded && document.visibilityState === 'hidden') { reloaded = true; location.reload(); } }, 2000);
+      };
+      // The ⋮ menus' Reload / Update item (user, 2026-12-08) reloads through this: it waits for
+      // the last save (the app saves marks within half a second of a change) first.
+      const reloadSafely = () => {
+        const t0 = Date.now();
+        const go = () => { if (writing > 0 && Date.now() - t0 < 4000) { setTimeout(go, 100); return; } reloaded = true; location.reload(); };
+        setTimeout(go, 700);
+      };
+      window.sbReload = reloadSafely;
+      const offerReload = markUpdateReady;
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { pending = true; offerReload(); reloadWhenHidden(); } });
+      document.addEventListener('visibilitychange', reloadWhenHidden);
+    }
+
+    // ---- A lost drawing surface (Chris's S24, 2026-12-15): Android stops Chrome's GPU process
+    // while the app is in the background; the board's WebGL context is then lost, and a page
+    // that loads before the GPU process is back gets none: Chrome draws its broken-canvas face
+    // (a frowning box, top left) on a white page, until the app is closed and opened again.
+    // Reproduced by crashing the GPU process (DevTools Browser.crashGpuProcess) on the S24.
+    // Here: note each WebGL context the page asks for; once the board's is lost or never came,
+    // and the app is in front, wait until WebGL works again (a test canvas gets a context),
+    // then reload after the last save. At most three times in two minutes, so a device that
+    // can't keep a context doesn't reload in a loop.
+    {
+      // While the board's surface is lost, a plain page in the app's colours covers Chrome's
+      // broken-canvas face (Chris, 2026-12-20: it looked like a crash, often during updates).
+      const cover = (on) => {
+        let c = document.getElementById('sbGlCover');
+        if (!on) { if (c) c.remove(); return; }
+        if (c) return;
+        c = document.createElement('div');
+        c.id = 'sbGlCover';
+        c.innerHTML = '<div class="note">Starpad is starting again…</div>';
+        (document.body || document.documentElement).appendChild(c);
+        // still lost after half a minute: say what the player can do
+        setTimeout(() => { const n = document.querySelector('#sbGlCover .note'); if (n) n.textContent = 'If the board doesn\'t come back, close Starpad and open it again.'; }, 30000);
+      };
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+        const ctx = getContext.call(this, type, ...rest);
+        if (/webgl/.test(type) && !this.sbGlProbe) {
+          this.sbGlAsked = true;
+          if (ctx) this.sbGl = ctx; else cover(true);
+          if (!this.sbGlWatched) {
+            this.sbGlWatched = true;
+            this.addEventListener('webglcontextlost', () => cover(true));
+            this.addEventListener('webglcontextrestored', () => cover(false));
+          }
+        }
+        return ctx;
+      };
+      const broken = () => {
+        for (const e of document.body ? document.body.querySelectorAll('*') : []) {
+          const c = e.shadowRoot && e.shadowRoot.querySelector('canvas');
+          if (c && c.sbGlAsked) return !c.sbGl || c.sbGl.isContextLost();
+        }
+        return false;
+      };
+      const glWorks = () => {
+        const c = document.createElement('canvas');
+        c.sbGlProbe = true;
+        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        if (!gl) return false;
+        const ext = gl.getExtension('WEBGL_lose_context');
+        if (ext) ext.loseContext();
+        return true;
+      };
+      let reloading = false;
+      setInterval(() => {
+        const bad = broken();
+        cover(bad || reloading);
+        if (reloading || document.visibilityState !== 'visible' || !bad || !glWorks()) return;
+        const now = Date.now();
+        const recent = JSON.parse(sessionStorage.getItem('sbGlReloads') || '[]').filter(t => now - t < 120000);
+        if (recent.length >= 3) return;
+        sessionStorage.setItem('sbGlReloads', JSON.stringify(recent.concat(now)));
+        reloading = true;
+        window.sbReload();
+      }, 1500);
+    }
+  </script>
+  <style>
+    /* The loading screen (Chris, 2026-12-15: a white page or a stopped spinner gave no sign of
+       progress). The bar's stripe moves on the compositor, so it keeps moving while the app's
+       code compiles; the line under it counts the downloaded megabytes. */
+    #sbLoad { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; font: 16px system-ui, sans-serif; color: #1B1B21; background: #F8F7FB; z-index: 10; }
+    #sbLoad .bar { width: min(260px, 70vw); height: 6px; border-radius: 3px; background: #DDDBE6; overflow: hidden; position: relative; }
+    #sbLoad .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: #4F5BA8; transition: width .3s; }
+    #sbLoad .run { position: absolute; inset: 0; width: 30%; background: rgba(79, 91, 168, .45); animation: sbRun 1.2s linear infinite; }
+    #sbLoad .note { font-size: 13px; opacity: .7; min-height: 1.2em; }
+    #sbGlCover { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px;
+      text-align: center; font: 15px system-ui, sans-serif; color: #1B1B21; background: #F8F7FB; z-index: 20; }
+    #sbGlCover .note { opacity: .7; }
+    @keyframes sbRun { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+    @media (prefers-color-scheme: dark) {
+      html, body { background: #131318; }
+      #sbLoad { color: #E4E1E9; background: #131318; }
+      #sbGlCover { color: #E4E1E9; background: #131318; }
+      #sbLoad .bar { background: #34343C; }
+      #sbLoad .fill { background: #B9C3FF; }
+      #sbLoad .run { background: rgba(185, 195, 255, .45); }
+    }
+  </style>
+  <script>
+    // Count the bytes of the app's .wasm files as they arrive (a copy of each response is read
+    // alongside the app's own read). The total comes from their Content-Length headers.
+    {
+      const got = new Map(), size = new Map();
+      const show = () => {
+        const el = document.getElementById('sbLoad');
+        if (!el) return;
+        let a = 0, b = 0;
+        for (const [u, n] of size) { b += n; a += got.get(u) || 0; }
+        const fill = el.querySelector('.fill'), note = el.querySelector('.note');
+        if (b > 0 && a < b) { fill.style.width = (100 * a / b).toFixed(1) + '%'; note.textContent = `Downloading: ${(a / 1e6).toFixed(1)} of ${(b / 1e6).toFixed(1)} MB`; }
+        else if (b > 0) { fill.style.width = '100%'; note.textContent = 'Starting…'; }
+      };
+      const fetch0 = window.fetch;
+      window.fetch = function (input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const p = fetch0.call(this, input, init);
+        if (!/\.wasm(\?|$)/.test(url) || !document.getElementById('sbLoad')) return p;
+        return p.then(r => {
+          const n = +r.headers.get('Content-Length') || 0;
+          if (r.ok && r.body && n > 0) {
+            size.set(url, n); got.set(url, 0); show();
+            const reader = r.clone().body.getReader();
+            const pump = () => reader.read().then(({ done, value }) => {
+              if (done) return;
+              got.set(url, got.get(url) + value.length); show(); return pump();
+            }).catch(() => {});
+            pump();
+          }
+          return r;
+        });
+      };
+      // the app has drawn once it adds its own element to the page: then the screen goes
+      new MutationObserver((ms, obs) => {
+        const el = document.getElementById('sbLoad');
+        if (!el) { obs.disconnect(); return; }
+        if ([...document.body.children].some(c => c !== el && c.tagName !== 'SCRIPT')) {
+          obs.disconnect();
+          requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => el.remove())));
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+  </script>
+  <script src="starpad.js" defer></script>
+</head>
+<body><div id="sbLoad"><div>Loading Starpad…</div><div class="bar"><div class="fill"></div><div class="run"></div></div><div class="note"></div></div></body>
+</html>
