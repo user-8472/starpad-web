@@ -1,9 +1,9 @@
-// Offline cache for Starpad (written by publish.sh). Version 31dd4cf66fa1.
-const CACHE = 'starpad-31dd4cf66fa1';
+// Offline cache for Starpad (written by publish.sh). Version f6b614a7a711.
+const CACHE = 'starpad-f6b614a7a711';
 const FILES = [
   './',
+  './128e47be4579262acc91.wasm',
   './658820f72b4617efb380.wasm',
-  './bb8f298be124ce725282.wasm',
   './engine-worker.js',
   './icon-192.png',
   './icon-512.png',
