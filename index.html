@@ -65,7 +65,9 @@
     // memory so "does it exist" needs no wait. Ready before the app starts (sbStoreReady).
     let db = null; const names = new Set();
     const dbReady = new Promise((resolve) => {
-      const r = indexedDB.open('starpad', 1);
+      let r;
+      // (a browser that keeps nothing for this site may refuse here; the app still starts)
+      try { r = indexedDB.open('starpad', 1); } catch (e) { console.error('storage:', e); resolve(); return; }
       r.onupgradeneeded = () => r.result.createObjectStore('files');
       r.onsuccess = () => {
         db = r.result;
@@ -104,6 +106,130 @@
     // ask the browser not to clear the saved games under storage pressure
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 
+    // ---- Puzzle links ("...#p=<code>"): the code is kept for the app and taken off the address
+    // at once, before the Back entry below copies the address. Opened in a page already showing,
+    // a link changes only the "#" part, which adds a history entry: once our entry is in place
+    // (backCb), go back to it, or the next Back would only return to it and seem to do nothing.
+    // Any other "#..." is left alone.
+    let linkText = null, linkCb = null;
+    function keepLink() {
+      if (!location.hash.startsWith('#p=')) return false;
+      linkText = location.hash.slice(1);
+      history.replaceState(history.state, '', location.pathname + location.search);
+      return true;
+    }
+    keepLink();
+
+    // ---- link reader
+    // A puzzle link's code read as the app reads it, for the loading screen: the grid and its
+    // words, never the answer. core PuzzleLink.kt has the format; what its parse rejects is
+    // null here too (web/engine-test/link.mjs compares the two), except a LITS answer that
+    // breaks the rules: checking that takes the whole rule set, so the board shows here and the
+    // app then says that the link can't be opened.
+    function sbReadLink(code) {
+      if (!/^[A-Za-z0-9_-]+$/.test(code) || code.length % 4 === 1) return null;
+      const bytes = [];
+      let held = 0, width = 0;
+      for (const c of code) {
+        const v = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'.indexOf(c);
+        held = ((held << 6) | v) & 0xffff; width += 6;
+        if (width >= 8) { width -= 8; bytes.push((held >> width) & 255); }
+      }
+      if (held & ((1 << width) - 1)) return null;   // spare bits
+      const end = bytes.length - 3;
+      if (end < 1) return null;
+      let h = 0x811c9dc5;
+      for (let i = 0; i < end; i++) h = Math.imul(h ^ bytes[i], 0x01000193) >>> 0;
+      if (bytes[end] !== ((h >>> 16) & 255) || bytes[end + 1] !== ((h >>> 8) & 255) || bytes[end + 2] !== (h & 255)) return null;
+
+      let at = 0;
+      const bit = () => {
+        // (bits too few: there is then no title either, below)
+        if (at >= end * 8) return 0;
+        const b = (bytes[at >> 3] >> (7 - (at & 7))) & 1;
+        at++;
+        return b;
+      };
+      const get = (w) => { let v = 0; for (let k = 0; k < w; k++) v = v * 2 + bit(); return v; };
+      const version = get(4), kind = get(2), stars = get(3), n = get(5);
+      if (version !== 1 || kind > 2 || stars < 1 || n < 2) return null;
+      const right = [], below = [];
+      for (let i = 0; i < n * n; i++) right.push(i % n < n - 1 ? bit() : 0);
+      for (let i = 0; i < n * n; i++) below.push(i < n * (n - 1) ? bit() : 0);
+      // the regions: the areas the walls enclose, numbered as their first cells come
+      const regions = new Array(n * n).fill(-1);
+      let count = 0;
+      for (let start = 0; start < n * n; start++) {
+        if (regions[start] >= 0) continue;
+        const stack = [start];
+        const reach = (i) => { if (regions[i] < 0) { regions[i] = count; stack.push(i); } };
+        regions[start] = count;
+        while (stack.length) {
+          const i = stack.pop();
+          if (i % n < n - 1 && !right[i]) reach(i + 1);
+          if (i % n > 0 && !right[i - 1]) reach(i - 1);
+          if (i + n < n * n && !below[i]) reach(i + n);
+          if (i >= n && !below[i - n]) reach(i - n);
+        }
+        count++;
+      }
+      // (a saved game has 62 region letters)
+      if (count > 62) return null;
+      if (!kind && count !== n) return null;
+      for (let i = 0; i < n * n; i++) {
+        if ((right[i] && regions[i] === regions[i + 1]) || (below[i] && regions[i] === regions[i + n])) return null;
+      }
+      // a LITS link's answer is only counted
+      const cells = () => { let k = 0; for (let i = 0; i < n * n; i++) k += bit(); return k; };
+      if (kind && cells() !== 4 * count) return null;
+      if (kind === 1 && cells() !== stars * n) return null;
+      while (at % 8) if (bit()) return null;
+      let next = at / 8;
+      const text = (max) => {
+        const length = bytes[next], from = next + 1;
+        if (next >= end || length > max || from + length > end) return null;
+        next = from + length;
+        try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(new Uint8Array(bytes.slice(from, next))); }
+        catch (e) { return null; }
+      };
+      const title = text(60);
+      const by = title === null ? null : text(40);
+      if (by === null || next !== end) return null;
+      return { n, regions, title, by, rules: [null, 'lits', 'lits_plain'][kind], stars };
+    }
+    // The puzzle of an address part "p=<code>..." (what a chat app left after the code is
+    // passed over); null when there is none. A chat app may also have taken a last "_" or "-"
+    // for formatting, or added one: both are tried, as core PuzzleLink.decode does.
+    function sbLinkIn(text) {
+      const m = /^p=([A-Za-z0-9_-]*)/.exec(text || '');
+      if (!m) return null;
+      const code = m[1];
+      return sbReadLink(code) || (/[_-]$/.test(code) ? sbReadLink(code.slice(0, -1)) : null)
+        || sbReadLink(code + '_') || sbReadLink(code + '-');
+    }
+    // the title, or the type and size (core PuzzleLink.game)
+    function sbLinkName(p) {
+      const kind = p.rules === 'lits' ? 'LITS Battle' : p.rules === 'lits_plain' ? 'LITS' : 'Star Battle';
+      return p.title.trim() ? p.title : `${kind} ${p.n}×${p.n}`;
+    }
+    // core LinkRules.text
+    function sbLinkRules(rules, stars) {
+      const shading = 'Shade 4 joined cells in every region. All the shading joins up, no 2×2 is all shaded, and two shapes of the same letter never touch.';
+      if (rules === 'lits_plain') return shading;
+      if (rules === 'lits') return shading + ' Every row, column and region has a black star on the shading and a white star off it. Stars never touch.';
+      return `${stars} ${stars === 1 ? 'star' : 'stars'} in every row, column and region. Stars never touch.`;
+    }
+    // ---- end of link reader
+
+    window.sbTakeLink = () => { const t = linkText; linkText = null; return t; };
+    window.sbOnLink = (cb) => { linkCb = cb; };
+    addEventListener('hashchange', () => {
+      const added = !history.state || !history.state.sb;
+      if (!keepLink()) return;
+      if (added && backCb) history.back();
+      if (linkCb) linkCb();
+    });
+
     // ---- Back: one history entry above the page; the browser's Back (and Android's back
     // gesture in the installed app) lands on popstate, and the app's own Back handlers run.
     // A handled Back returns to the same entry with history.forward() rather than pushing a
@@ -113,6 +239,8 @@
     let backCb = null;
     window.sbOnBack = (cb) => { backCb = cb; if (!history.state || !history.state.sb) history.pushState({ sb: 1 }, ''); };
     addEventListener('popstate', (ev) => {
+      // a puzzle link opened in this page, not a Back (hashchange, above, takes it)
+      if (location.hash.startsWith('#p=')) return;
       // back on our entry: the forward() below arriving (or a forward from the browser)
       if (ev.state && ev.state.sb) return;
       if (backCb && backCb()) {
@@ -175,9 +303,11 @@
       const f = new File([sbBytes(b64)], name, { type: 'image/gif' });
       navigator.share({ files: [f], text }).then(() => cb(null), e => cb(String(e && e.name || e)));
     };
+    // text to the clipboard ("copied", else "failed")
+    window.sbCopyText = (text, cb) => navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text).then(() => cb('copied'), () => cb('failed')) : cb('failed');
     // a link: the share sheet where there is one, else copied ("copied"), else "failed"
     window.sbShareLink = (text, url, cb) => {
-      const copy = () => navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text).then(() => cb('copied'), () => cb('failed')) : cb('failed');
+      const copy = () => sbCopyText(text, cb);
       if (navigator.share) navigator.share({ text: text.replace(url, '').trim(), url }).then(() => cb(null), e => (e && e.name === 'AbortError') ? cb(null) : copy());
       else copy();
     };
@@ -359,6 +489,16 @@
     #sbLoad .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: #4F5BA8; transition: width .3s; }
     #sbLoad .run { position: absolute; inset: 0; width: 30%; background: rgba(79, 91, 168, .45); animation: sbRun 1.2s linear infinite; }
     #sbLoad .note { font-size: 13px; opacity: .7; min-height: 1.2em; }
+    /* opened from a puzzle link: the puzzle above the bar */
+    #sbLoad.link { box-sizing: border-box; padding: 12px; gap: 10px; text-align: center; justify-content: safe center; overflow: auto; }
+    #sbLoad.link > * { flex: none; max-width: min(340px, 100%); overflow-wrap: anywhere; }
+    #sbLoad .title { font-size: 20px; font-weight: 600; }
+    #sbLoad .by { font-size: 14px; opacity: .7; margin-top: -6px; }
+    #sbLoad svg { width: min(300px, 76vw, 42vh); aspect-ratio: 1; overflow: visible; fill: none; stroke: currentColor; }
+    #sbLoad svg path { vector-effect: non-scaling-stroke; }
+    #sbLoad svg .thin { stroke-width: 1px; opacity: .3; }
+    #sbLoad svg .thick { stroke-width: 2.5px; stroke-linecap: square; }
+    #sbLoad .rules { font-size: 14px; line-height: 1.4; }
     #sbGlCover { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px;
       text-align: center; font: 15px system-ui, sans-serif; color: #1B1B21; background: #F8F7FB; z-index: 20; }
     #sbGlCover .note { opacity: .7; }
@@ -418,5 +558,36 @@
   </script>
   <script src="starpad.js" defer></script>
 </head>
-<body><div id="sbLoad"><div>Loading Starpad…</div><div class="bar"><div class="fill"></div><div class="run"></div></div><div class="note"></div></div></body>
+<body><div id="sbLoad"><div>Loading Starpad…</div><div class="bar"><div class="fill"></div><div class="run"></div></div><div class="note"></div></div>
+<script>
+  // Opened from a puzzle link: the loading screen shows its puzzle and rules. (linkText is
+  // only read: the app takes it once it runs.)
+  {
+    const p = sbLinkIn(linkText), screen = document.getElementById('sbLoad');
+    if (p) {
+      const line = (cls, text) => { const d = document.createElement('div'); d.className = cls; d.dir = 'auto'; d.textContent = text; return d; };
+      const el = (name, attrs) => {
+        const e = document.createElementNS('http://www.w3.org/2000/svg', name);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        return e;
+      };
+      const n = p.n;
+      // the outside and the region borders thick, the lines between cells of one region thin
+      let thick = `M0 0H${n}V${n}H0Z`, thin = '';
+      for (let i = 0; i < n * n; i++) {
+        const r = Math.floor(i / n), c = i % n;
+        if (c < n - 1) { const d = `M${c + 1} ${r}v1`; if (p.regions[i] !== p.regions[i + 1]) thick += d; else thin += d; }
+        if (r < n - 1) { const d = `M${c} ${r + 1}h1`; if (p.regions[i] !== p.regions[i + n]) thick += d; else thin += d; }
+      }
+      const svg = el('svg', { viewBox: `0 0 ${n} ${n}`, role: 'img', 'aria-label': `${n}×${n} puzzle grid` });
+      svg.append(el('path', { class: 'thin', d: thin }), el('path', { class: 'thick', d: thick }));
+      const shown = [line('title', sbLinkName(p))];
+      if (p.by.trim()) shown.push(line('by', `by ${p.by}`));
+      shown.push(svg, line('rules', sbLinkRules(p.rules, p.stars)));
+      screen.firstElementChild.remove();   // "Loading Starpad…"
+      screen.prepend(...shown);
+      screen.classList.add('link');
+    }
+  }
+</script></body>
 </html>
