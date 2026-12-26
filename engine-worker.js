@@ -11,7 +11,7 @@ const ready = WebAssembly.instantiateStreaming(fetch('starbattle.wasm'), {
   },
 }).then(({ instance }) => { x = instance.exports; });
 // the calls that take a progress callback have web versions that report through sb_progress
-const withProgress = { sb_next_step: 'sb_next_step_web', sb_walkthrough: 'sb_walkthrough_web', sb_generate: 'sb_generate_web' };
+const withProgress = { sb_next_step: 'sb_next_step_web', sb_walkthrough: 'sb_walkthrough_web', sb_generate: 'sb_generate_web', sb_available_moves: 'sb_available_moves_web' };
 function call(fn, input) {
   const bytes = enc.encode(input + '\0');
   const p = x.sb_alloc(bytes.length);
