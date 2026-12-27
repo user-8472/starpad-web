@@ -1,9 +1,9 @@
-// Offline cache for Starpad (written by publish.sh). Version 6b3f638bc5a5.
-const CACHE = 'starpad-6b3f638bc5a5';
+// Offline cache for Starpad (written by publish.sh). Version 909e3af9b32a.
+const CACHE = 'starpad-909e3af9b32a';
 const FILES = [
   './',
+  './24eba184d4c9100183c5.wasm',
   './658820f72b4617efb380.wasm',
-  './8956e558de881b0a7044.wasm',
   './engine-worker.js',
   './icon-192.png',
   './icon-512.png',
@@ -15,8 +15,9 @@ const FILES = [
 ];
 // cache: 'reload' so a new version never mixes in files from the browser's HTTP cache
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())); });
-// the shared picture's cache (below) outlives versions: it is read once by the page
-self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== SHARE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
+// only Starpad's own caches (every version has named them starpad-...): the browser shares cache
+// storage between everything on this host. The shared picture's cache (below) outlives versions.
+self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('starpad-') && k !== CACHE && k !== SHARE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 // Share target (manifest.json share_target): "Share -> Starpad" posts the picture here. Keep it
 // for the page and open ./?share=1, where index.html takes it and the app opens Import.
 const SHARE = 'starpad-share';
