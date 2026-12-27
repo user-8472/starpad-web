@@ -82,7 +82,7 @@
       if (!db) { cb(null, false); return; }
       tx('readonly', s => s.get(k), (ok, v) => { if (ok && v != null) names.add(k); cb(ok && v != null ? v : null, !ok); });
     };
-    window.sbStorePut = (k, v, cb) => tx('readwrite', s => s.put(v, k), (ok) => { if (ok) names.add(k); cb(); });
+    window.sbStorePut = (k, v, cb) => tx('readwrite', s => s.put(v, k), (ok) => { if (ok) names.add(k); cb(ok); });
     window.sbStoreAppend = (k, v, cb) => tx('readwrite', s => { const g = s.get(k); g.onsuccess = () => s.put((g.result || '') + v, k); return null; }, (ok) => { if (ok) names.add(k); cb(); });
     window.sbStoreDel = (k, cb) => tx('readwrite', s => s.delete(k), (ok) => { if (ok) names.delete(k); cb(); });
     function refreshNames() { if (db) tx('readonly', s => s.getAllKeys(), (ok, ks) => { if (ok && ks) { names.clear(); for (const n of ks) names.add(n); } }); }
