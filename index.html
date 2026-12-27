@@ -295,6 +295,12 @@
       })().then(png => cb(png, null), e => cb(null, String(e && e.message || e)));
     };
     window.sbOnVisible = (cb) => document.addEventListener('visibilitychange', () => cb(document.visibilityState === 'visible'));
+    window.sbHttp = (method, url, body, type, cb) => {
+      fetch(url, { method, body: body == null ? undefined : body, headers: type ? { 'content-type': type } : {},
+        credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(10000) })
+        .then(r => r.text().then(t => [r.status, t]))
+        .then(([status, text]) => cb(status, text), () => cb(0, ''));
+    };
     window.sbOpenUrl = (url) => { try { return !!window.open(url, '_blank', 'noopener'); } catch (e) { return false; } };
     window.sbReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
