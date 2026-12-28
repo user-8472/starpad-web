@@ -316,6 +316,95 @@
     })();
     window.sbTakeShared = () => { const s = sharedB64; sharedB64 = null; return s; };
 
+    const SB_NEW_SITE = 'https://starpadpuzzle.com', SB_OLD_SITE = 'https://user-8472.github.io';
+    window.sbMoveAtOld = () => location.origin === SB_OLD_SITE;
+    let movePeer = null, moveSaid = null, moveTimer = 0, moveWatch = 0, moveHeard = 0;
+    const moveUnwatch = () => { clearTimeout(moveTimer); clearInterval(moveWatch); moveWatch = 0; };
+    const moveStartWatch = () => {
+      if (moveWatch) return;
+      moveWatch = setInterval(() => {
+        const word = movePeer.closed ? 'closed' : moveHeard && Date.now() - moveHeard > 150000 ? 'quiet' : null;
+        if (!word) return;
+        moveUnwatch();
+        moveSaid(word, 0, 0, '');
+      }, 1000);
+    };
+    window.sbMoveClose = () => { moveUnwatch(); movePeer = null; moveSaid = null; };
+    window.sbMoveOpen = (said) => {
+      window.sbMoveClose();
+      movePeer = window.open(SB_NEW_SITE + '/?from=old', '_blank');
+      if (!movePeer) return false;
+      moveSaid = said;
+      moveHeard = 0;
+      moveTimer = setTimeout(() => said('silent', 0, 0, ''), 20000);
+      moveStartWatch();
+      return true;
+    };
+    window.sbMoveSend = (text, about) => {
+      if (movePeer) movePeer.postMessage({ starpad: 'backup', text, about }, SB_NEW_SITE);
+    };
+    window.sbMoveGo = (off) => location.assign(SB_NEW_SITE + '/' + (off ? '#stats=off' : ''));
+    addEventListener('message', (e) => {
+      if (!movePeer || e.source !== movePeer || e.origin !== SB_NEW_SITE) return;
+      const d = e.data, word = d && d.starpad;
+      if (word !== 'ready' && word !== 'busy' && word !== 'restored' && word !== 'failed' && word !== 'cancelled') return;
+      clearTimeout(moveTimer);
+      moveHeard = Date.now();
+      if (word === 'busy') return;
+      if (word === 'ready') moveStartWatch(); else moveUnwatch();
+      const n = (v) => Number.isInteger(v) && v > 0 ? v : 0;
+      moveSaid(word, n(d.games), n(d.drafts), d.why === 'big' || d.why === 'newer' ? d.why : '');
+    });
+    const kept = new Map();
+    const tabSet = (k) => { kept.set(k, true); try { sessionStorage.setItem(k, '1'); } catch (e) {} };
+    const tabHas = (k) => { try { if (sessionStorage.getItem(k)) return true; } catch (e) {} return kept.has(k); };
+    const tabDrop = (k) => { kept.delete(k); try { sessionStorage.removeItem(k); } catch (e) {} };
+    if (location.origin === SB_NEW_SITE) {
+      const query = new URLSearchParams(location.search);
+      const off = location.hash === '#stats=off', from = query.get('from') === 'old';
+      if (off) tabSet('sbStatsOff');
+      if (from) tabSet('sbFromOld');
+      if (off || from) {
+        query.delete('from');
+        const rest = query.toString();
+        history.replaceState(history.state, '', location.pathname + (rest ? '?' + rest : '') + (off ? '' : location.hash));
+      }
+    }
+    window.sbMoveStatsOff = () => { const off = tabHas('sbStatsOff'); tabDrop('sbStatsOff'); return off; };
+    let movingIn = false, moveBackup = null, moveTake = null;
+    const moveGive = () => { if (moveTake && moveBackup) { const b = moveBackup; moveBackup = null; moveTake(...b); } };
+    window.sbMovingIn = () => movingIn;
+    window.sbMoveReceive = (cb) => { moveTake = cb; moveGive(); };
+    if (location.origin === SB_NEW_SITE && tabHas('sbFromOld')) {
+      const old = window.opener;
+      if (!old) tabDrop('sbFromOld');
+      else {
+        movingIn = true;
+        let got = false, beat = 0;
+        addEventListener('message', (e) => {
+          if (got || e.source !== old || e.origin !== SB_OLD_SITE) return;
+          const d = e.data;
+          if (!d || d.starpad !== 'backup' || typeof d.text !== 'string') return;
+          got = true;
+          const about = typeof d.about === 'string' ? d.about : null;
+          moveBackup = new Blob([d.text]).size > MAX_FILE ? [null, 'big', about] : [d.text, null, about];
+          const began = Date.now();
+          beat = setInterval(() => {
+            if (!moveTake && Date.now() - began > 600000) return clearInterval(beat);
+            old.postMessage({ starpad: 'busy' }, SB_OLD_SITE);
+          }, 5000);
+          moveGive();
+        });
+        window.sbMoveReport = (word, games, drafts, why) => {
+          got = true;   // (a backup still on its way is not taken)
+          clearInterval(beat);
+          old.postMessage({ starpad: word, games, drafts, why }, SB_OLD_SITE);
+          if (why !== 'newer') tabDrop('sbFromOld');
+        };
+        old.postMessage({ starpad: 'ready' }, SB_OLD_SITE);
+      }
+    }
+
     let updateReady = false; const updateCbs = [];
     window.sbOnUpdate = (cb) => { if (updateReady) cb(); else updateCbs.push(cb); };
     const markUpdateReady = () => { if (updateReady) return; updateReady = true; for (const cb of updateCbs.splice(0)) cb(); };
