@@ -179,7 +179,7 @@
       return p.title.trim() ? p.title : `${kind} ${p.n}×${p.n}`;
     }
     function sbLinkRules(rules, stars) {
-      const shading = 'Shade 4 joined cells in every region. All the shading joins up, no 2×2 is all shaded, and two shapes of the same letter never touch.';
+      const shading = 'Shade a tetromino in every region: 4 joined cells, an L, I, T or S. All the shading joins up, no 2×2 is all shaded, and the same letters never touch.';
       if (rules === 'lits_plain') return shading;
       if (rules === 'lits') return shading + ' Every row, column and region has a black star on the shading and a white star off it. Stars never touch.';
       return `${stars} ${stars === 1 ? 'star' : 'stars'} in every row, column and region. Stars never touch.`;
