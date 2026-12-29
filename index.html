@@ -302,6 +302,13 @@
         .then(([status, text]) => cb(status, text), () => cb(0, ''));
     };
     window.sbOpenUrl = (url) => { try { return !!window.open(url, '_blank', 'noopener'); } catch (e) { return false; } };
+    let installAsk = null, installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    const installCbs = [];
+    const installSaid = () => installCbs.forEach((cb) => cb(navigator.userAgent, navigator.maxTouchPoints || 0, installed, !!installAsk));
+    addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installAsk = e; installSaid(); });
+    addEventListener('appinstalled', () => { installAsk = null; installed = true; installSaid(); });
+    window.sbInstallState = (cb) => { installCbs.push(cb); installSaid(); };
+    window.sbInstall = () => { const e = installAsk; installAsk = null; if (e) e.prompt(); installSaid(); };
     window.sbReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     let sharedB64 = null;
