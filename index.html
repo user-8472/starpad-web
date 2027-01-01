@@ -93,7 +93,7 @@
 
     let linkText = null, linkCb = null;
     function keepLink() {
-      if (!location.hash.startsWith('#p=')) return false;
+      if (!location.hash.startsWith('#p=') && !(location.hash.startsWith('#g=') && location.hostname.startsWith('test.'))) return false;
       linkText = location.hash.slice(1);
       history.replaceState(history.state, '', location.pathname + location.search);
       return true;
@@ -197,7 +197,7 @@
     let backCb = null;
     window.sbOnBack = (cb) => { backCb = cb; if (!history.state || !history.state.sb) history.pushState({ sb: 1 }, ''); };
     addEventListener('popstate', (ev) => {
-      if (location.hash.startsWith('#p=')) return;
+      if (location.hash.startsWith('#p=') || location.hash.startsWith('#g=')) return;
       if (ev.state && ev.state.sb) return;
       if (backCb && backCb()) {
         history.forward();
@@ -301,7 +301,7 @@
         .then(r => r.text().then(t => [r.status, t]))
         .then(([status, text]) => cb(status, text), () => cb(0, ''));
     };
-    window.sbOpenUrl = (url) => { try { return !!window.open(url, '_blank', 'noopener'); } catch (e) { return false; } };
+    window.sbOpenUrl = (url) => { try { if (url.startsWith('mailto:')) { location.href = url; return true; } return !!window.open(url, '_blank', 'noopener'); } catch (e) { return false; } };
     let installAsk = null, installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
     const installCbs = [];
     const installSaid = () => installCbs.forEach((cb) => cb(navigator.userAgent, navigator.maxTouchPoints || 0, installed, !!installAsk));
