@@ -1,0 +1,19 @@
+[
+  {
+    "n": 1,
+    "date": "2027-01-02",
+    "changes": [
+      "Starter puzzles, at the top of Library, teach the game one idea and one tool at a time.",
+      "New in the Library: LITS Islands, where the shading can be in separate pieces, and over a thousand more puzzles of the other kinds.",
+      "Star Battle levels now start with their gentlest puzzles and build up to the hardest. Puzzles you solved stay solved.",
+      "Next unsolved, on the card after a solve, goes straight to a puzzle you haven't solved. Your time is on the leaderboard at once.",
+      "LITS: once a region's tetromino is shaded, the rest of the region is marked not shaded for you.",
+      "The screen stays on while you play.",
+      "The Play tab, and each kind of puzzle you haven't met, can show you around. Find the Play tab's tour under Learn, Tools.",
+      "See what changed with each update here. Settings has a switch for this list."
+    ],
+    "web": [
+      "Updates come by themselves while you aren't playing. Settings has a switch for that too."
+    ]
+  }
+]

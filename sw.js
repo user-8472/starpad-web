@@ -1,9 +1,9 @@
-// Offline cache for Starpad (written by publish.sh). Version 0e71577bbb50.
-const CACHE = 'starpad-0e71577bbb50';
+// Offline cache for Starpad (written by publish.sh). Version 5a6ff1c230cb.
+const CACHE = 'starpad-5a6ff1c230cb';
 const FILES = [
   './',
   './658820f72b4617efb380.wasm',
-  './d6a3bb4f8949194b3052.wasm',
+  './cc25a3e16d30f8da8540.wasm',
   './engine-worker.js',
   './icon-192.png',
   './icon-512.png',
@@ -11,7 +11,8 @@ const FILES = [
   './manifest.json',
   './starbattle.wasm',
   './starpad.js',
-  './starpad.js.LICENSE.txt'
+  './starpad.js.LICENSE.txt',
+  './whats_new.json'
 ];
 // cache: 'reload' so a new version never mixes in files from the browser's HTTP cache
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())); });

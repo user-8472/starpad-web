@@ -179,7 +179,7 @@
       return p.title.trim() ? p.title : `${kind} ${p.n}×${p.n}`;
     }
     function sbLinkRules(rules, stars) {
-      const shading = 'Shade a tetromino in every region: 4 joined cells, an L, I, T or S. All the shading joins up, no 2×2 is all shaded, and the same letters never touch.';
+      const shading = 'Shade a tetromino in every region: 4 joined cells, an L, I, T or S. All the shading joins up, no 2×2 is all shaded, and the same letters never touch along an edge.';
       if (rules === 'lits_plain') return shading;
       if (rules === 'lits') return shading + ' Every row, column and region has a black star on the shading and a white star off it. Stars never touch.';
       return `${stars} ${stars === 1 ? 'star' : 'stars'} in every row, column and region. Stars never touch.`;
@@ -418,6 +418,10 @@
     window.sbReload = () => location.reload();
     let held = false, released = () => {};
     window.sbHoldReload = (on) => { held = on; if (!on) released(); };
+    window.sbNews = (cb) => fetch('whats_new.json', { cache: 'no-store' }).then(r => r.ok ? r.text() : '').catch(() => '').then(cb);
+    let auto = false, resting = false, touched = Date.now();
+    window.sbAutoUpdate = (on, atRest) => { auto = on; resting = atRest; released(); };
+    for (const e of ['pointerdown', 'pointermove', 'wheel', 'keydown']) window.addEventListener(e, () => { touched = Date.now(); }, { capture: true, passive: true });
 
     if ('serviceWorker' in navigator) {
       const had = !!navigator.serviceWorker.controller;
@@ -431,8 +435,8 @@
       setInterval(() => { if (document.visibilityState === 'visible') check(); }, 15 * 60000);
       let pending = false, reloaded = false;
       const reloadWhenHidden = () => {
-        if (held || !pending || reloaded || document.visibilityState !== 'hidden') return;
-        setTimeout(() => { if (!held && !reloaded && document.visibilityState === 'hidden') { reloaded = true; location.reload(); } }, 2000);
+        if (!auto || held || !pending || reloaded || document.visibilityState !== 'hidden') return;
+        setTimeout(() => { if (auto && !held && !reloaded && document.visibilityState === 'hidden') { reloaded = true; location.reload(); } }, 2000);
       };
       released = reloadWhenHidden;
       const reloadSafely = () => {
@@ -441,6 +445,9 @@
         setTimeout(go, 700);
       };
       window.sbReload = reloadSafely;
+      setInterval(() => {
+        if (auto && resting && pending && !held && !reloaded && document.visibilityState === 'visible' && Date.now() - touched > 30000) reloadSafely();
+      }, 5000);
       const offerReload = markUpdateReady;
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { pending = true; offerReload(); reloadWhenHidden(); } });
       document.addEventListener('visibilitychange', reloadWhenHidden);
